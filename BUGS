@@ -1,1 +1,11 @@
-- 86BOX shows some weird unintialized string when booting the first floppy in the kernel version
+- 86BOX shows some weird unintialized string when booting the first
+  floppy in the kernel version
+- 'print_error' wants the error code in ax, but '.print_error' in
+  'read_one_sector_from_disk' calls it without setting ax, so we print
+  whatever was left in the register, a real disk error shows up as
+  'ERR DISK 0x01'
+- '.short_read' in 'read_one_sector_from_disk' puts the message in di
+  and calls 'print_string', which takes si, so it prints whatever si
+  happens to point to. It also returns and falls through into
+  'print_dump_char' instead of stopping, it probably wants to call
+  'print_error' the way '.print_error' does

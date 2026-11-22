@@ -1079,13 +1079,17 @@ check_A20_enabled:
 ; Read one sector from floppy using CHS adressing
 read_one_sector_from_disk:
 
+	mov BYTE [CURRENT_RETRIES], 0
+
+; retries jump back here and not to the entry of the function, otherwise
+; the counter below is reset on every retry and we never give up
+.retry:
 	mov ah, 0x02			; read sectors from drive
 	mov al, 1			; read 1 sector
 	mov ch, BYTE [CURRENT_CYLINDER]
 	mov dh, BYTE [CURRENT_HEAD]
 	mov dl, BYTE [BOOT_DRIVE]
 	mov cl, BYTE [CURRENT_SECTOR]
-	mov BYTE [CURRENT_RETRIES], 0
 			
 	int 0x13
 	
@@ -1101,9 +1105,9 @@ read_one_sector_from_disk:
 	jl .read_again
 	jmp .print_error
 .read_again:
-	dec BYTE [CURRENT_RETRIES]
+	inc BYTE [CURRENT_RETRIES]	; count towards the limit above
 	call reset_drive
-	jmp read_one_sector_from_disk
+	jmp .retry
 	
 .print_error:
 	;~ xor ax, ax
