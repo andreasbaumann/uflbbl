@@ -21,3 +21,17 @@
   for shacky media or drives which usually have a problem with the
   higher number sectors (ok, we should calibrate and fix the drive
   in this case probably)
+- the ramdisk address is hard-coded to 0x800000, this cuts both ways,
+  a kernel with a protected mode image bigger than 7MB is silently
+  overwritten by the ramdisk, and on a machine with less than 8MB the
+  ramdisk is written past the end of memory, nobody complains and the
+  kernel just panics with 'No working init found'. The lowest address
+  which works is 0x100000 + 'init_size' (kernel header offset 0x260),
+  for the i486tcc kernel with its init_size of 0x516000 that is
+  0x616000, measured in Qemu this takes the smallest machine which
+  still boots from 9MB down to 6.6MB, below that the kernel runs out
+  of memory on its own, so it is the kernel and no longer us
+- we never ask the BIOS for the memory size, there is no int 0x15
+  memory detection at all, so nothing can be checked, the loader
+  writes the kernel to 0x100000 on a 1MB machine, prints 'Booting
+  kernel..' and jumps into the nothing it just wrote
