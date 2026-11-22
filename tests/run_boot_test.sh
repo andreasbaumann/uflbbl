@@ -1,6 +1,7 @@
 #!/bin/sh
 #
-# run_boot_test.sh <bzImage> - unattended boot test for the floppy boot loader
+# run_boot_test.sh [--not-headless] <bzImage> - unattended boot test for the
+# floppy boot loader
 #
 # Builds a bootable floppy set from 'src/boot.asm' and the kernel you pass in,
 # there is no kernel in this repository, use the one you want to boot. It boots
@@ -15,6 +16,9 @@
 #
 #	tests/run_boot_test.sh ../i486tcc-linux/bzImage
 #
+# With '--not-headless' Qemu opens its window so the boot can be watched,
+# the floppies are still changed automatically. This needs a DISPLAY.
+#
 # Environment:
 #	CPU		Qemu '-cpu' (default '486')
 #	MEM		Qemu '-m' (default '24M')
@@ -22,6 +26,7 @@
 #	PAD_KB		pad the ramdisk by N KB, use this to grow the set over
 #			the 1.44MB boundary and exercise the floppy change code
 #	BOOT_TIMEOUT	seconds to wait for the marker (default 120)
+#	DISPLAY_BACKEND	Qemu '-display' for '--not-headless' (default 'gtk')
 #
 # Exits 0 when the kernel booted, 1 otherwise. On failure the work directory
 # with the floppy images, the serial log and a screen dump is kept.
@@ -30,12 +35,16 @@ TESTS_DIR=`dirname "$0"`
 TESTS_DIR=`cd "${TESTS_DIR}" && pwd`
 BASE=`dirname "${TESTS_DIR}"`
 
-KERNEL=$1
+KERNEL=
+HEADLESS=yes
+KEEP_VIDEO=no
+TEXT_VIDEO=no
 CPU=${CPU:-486}
 MEM=${MEM:-24M}
 MACHINE=${MACHINE:-isapc}
 PAD_KB=${PAD_KB:-0}
 BOOT_TIMEOUT=${BOOT_TIMEOUT:-120}
+DISPLAY_BACKEND=${DISPLAY_BACKEND:-gtk}
 
 FLOPPY_SIZE=1474560
 MARKER=UFLBBL_BOOT_OK
@@ -46,6 +55,18 @@ KEEP=no
 die() {
 	echo "ERROR: $*" >&2
 	exit 1
+}
+
+# in a window on a real screen, keep it up until somebody has looked at it
+wait_for_key() {
+	[ "${HEADLESS}" = no ] || return 0
+	[ -t 0 ] || return 0
+	printf 'press any key to close the emulator..'
+	saved=`stty -g 2>/dev/null`
+	stty raw -echo 2>/dev/null
+	dd bs=1 count=1 >/dev/null 2>&1
+	[ -n "${saved}" ] && stty "${saved}" 2>/dev/null
+	echo
 }
 
 cleanup() {
@@ -63,13 +84,33 @@ cleanup() {
 for tool in nasm ld qemu-system-i386 cpio socat tar md5sum ; do
 	command -v "${tool}" >/dev/null 2>&1 || die "'${tool}' not found"
 done
+while [ $# -gt 0 ] ; do
+	case "$1" in
+		--not-headless) HEADLESS=no ;;
+		--keep-video-mode) KEEP_VIDEO=yes ;;
+		-*) die "unknown option '$1'" ;;
+		*) KERNEL=$1 ;;
+	esac
+	shift
+done
+
+if [ "${HEADLESS}" = no ] && [ "${KEEP_VIDEO}" = no ] ; then
+	TEXT_VIDEO=yes
+fi
+
 if [ -z "${KERNEL}" ] ; then
-	echo "usage: $0 <bzImage>" >&2
+	echo "usage: $0 [--not-headless] [--keep-video-mode] <bzImage>" >&2
 	echo "       the kernel to boot has to be supplied, for instance the" >&2
 	echo "       'bzImage' of a i486tcc-linux build" >&2
 	exit 1
 fi
 [ -f "${KERNEL}" ] || die "kernel '${KERNEL}' not found"
+if [ "${HEADLESS}" = no ] ; then
+	[ -n "${DISPLAY}" ] || die "--not-headless needs a DISPLAY"
+	QEMU_DISPLAY="-display ${DISPLAY_BACKEND}"
+else
+	QEMU_DISPLAY="-display none"
+fi
 KERNEL=`cd \`dirname "${KERNEL}"\` && pwd`/`basename "${KERNEL}"`
 
 WORK=`mktemp -d` || die "cannot create work directory"
@@ -145,6 +186,18 @@ fi
 echo "creating floppy set.."
 cd "${WORK}" || die "cannot enter work directory"
 cp "${KERNEL}" bzImage || die "cannot copy kernel"
+
+# 'vid_mode' in the kernel header, 0xfffd is ASK_VGA. The kernel then stops
+# with 'Press <ENTER> to see video modes available, <SPACE> to continue, or
+# wait 30 sec' before it touches the screen, so the boot loader output is
+# still there to read. Without it the kernel switches to the graphics mode
+# in the header right away (black screen), and even in plain text mode its
+# own messages scroll the loader output away at once, 'KERNEL_CMD_LINE' has
+# a 'console=tty0' in it
+if [ "${TEXT_VIDEO}" = yes ] ; then
+	printf '\375\377' | dd of=bzImage bs=1 seek=506 conv=notrunc status=none
+	echo "  kernel set to ask for the video mode, it waits before it draws"
+fi
 touch EOF
 tar -cf data.tar -b1 bzImage ramdisk.img EOF || die "cannot create tar"
 cat boot.img data.tar > floppy.img
@@ -162,7 +215,7 @@ qemu-system-i386 -cpu "${CPU}" -m "${MEM}" -machine "${MACHINE}" \
 	-drive "file=${WORK}/floppy00,if=floppy,format=raw" \
 	-monitor "unix:${MONITOR},server,nowait" \
 	-serial "file:${SERIAL}" \
-	-display none -no-reboot >"${WORK}/qemu.out" 2>"${WORK}/qemu.err" &
+	${QEMU_DISPLAY} -no-reboot >"${WORK}/qemu.out" 2>"${WORK}/qemu.err" &
 QEMU_PID=$!
 
 waited=0
@@ -205,6 +258,7 @@ while [ "${waited}" -lt "${BOOT_TIMEOUT}" ] ; do
 		echo
 		echo "PASS: kernel booted and ran init from the ramdisk"
 		grep -E "Linux version|Unpacking initramfs|Freeing initrd|${MARKER}" "${SERIAL}"
+		wait_for_key
 		exit 0
 	fi
 	kill -0 "${QEMU_PID}" 2>/dev/null || break
@@ -219,4 +273,5 @@ echo "--- boot loader screen ---"
 screen_text
 echo "--- last lines of the serial log ---"
 tail -n 20 "${SERIAL}" 2>/dev/null
+wait_for_key
 exit 1

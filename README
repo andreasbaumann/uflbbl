@@ -117,6 +117,57 @@ PAD_KB=800 tests/run_boot_test.sh ../i486tcc-linux/bzImage
 'CPU', 'MEM' and 'MACHINE' override the Qemu machine, by default it is
 an ISA PC with a 486 and 24MB of memory.
 
+Both test scripts run without a screen. Pass '--not-headless' to watch
+the boot in a window instead, the floppies are still changed for you:
+
+tests/run_boot_test.sh --not-headless tests/bzImage
+
+When run this way the script waits for a keypress at the end before it
+closes the emulator, so there is time to read what is on the screen. It
+needs a DISPLAY, Qemu is started with '-display gtk', use the variable
+'DISPLAY_BACKEND' for another one.
+
+Watching also patches 'vid_mode' in the kernel copy on the test floppy
+to 0xfffd (ASK_VGA). The kernel then stops with
+
+Press <ENTER> to see video modes available, <SPACE> to continue, or wait 30 sec
+
+before it touches the screen, and the whole boot loader output is still
+on it to read. Press <SPACE> to go on, or just wait.
+
+Without that the loader output is gone by the time you look: the kernels
+built here carry a graphics mode in 'vid_mode', set with 'rdev -v', and
+the kernel switches to it as soon as it starts, which leaves a black
+screen. Even in plain text mode it does not help, 'KERNEL_CMD_LINE' has
+a 'console=tty0' in it, so the kernel messages scroll the loader output
+off the top immediately.
+
+Only the copy on the test floppy is patched, never your kernel. Pass
+'--keep-video-mode' to boot the mode the kernel really asks for.
+
+The same test for 86Box, which emulates a real 486 chipset and real
+floppy timing, so it takes minutes instead of seconds:
+
+tests/run_boot_test_86box.sh tests/bzImage
+
+It drives 86Box on a virtual X display (Xvfb, xdotool, ImageMagick are
+needed additionally) and reads the kernel console from the pseudo
+terminal 86Box attaches to COM1. 86Box has no monitor socket, the floppy
+cannot be changed from outside, so this one boots a single floppy only.
+
+With '--not-headless' 86Box runs on the display you are sitting in front
+of instead of a virtual one. It clicks into its own window and presses
+keys there, so it takes the focus away from everything else meanwhile.
+
+Choose the machine with care, the BIOS has to default drive A to 1.44MB.
+On a machine whose CMOS defaults to a 1.2MB 5.25in drive, 'dtk486' for
+instance, our 1.44MB image is read with 15 sectors per track instead of
+18. It still boots, but everything after the first track comes from the
+wrong place and the loader prints garbage, a mangled kernel version
+string for example. The 'Boot parameters' line tells which it is,
+'0x00 0x04 0x02 0x13' is a 1.44MB drive, '0x00 0x02 0x02 0x10' is the
+1.2MB one.
+
 floppy format
 -------------
 

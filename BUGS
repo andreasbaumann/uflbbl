@@ -1,5 +1,24 @@
 - 86BOX shows some weird unintialized string when booting the first
   floppy in the kernel version
+  Probably the floppy geometry: on a machine whose BIOS defaults drive
+  A to a 1.2MB 5.25in drive, 'dtk486' for instance, our 1.44MB image is
+  read with 15 sectors per track instead of 18. It still boots, but
+  everything after the first track comes from the wrong place and the
+  kernel version prints as garbage, which is exactly what we see.
+  Reproduced that way in 86Box, with 'vli486sv2g', the machine in the
+  i486tcc-linux config, the same image is clean. The 'Boot parameters'
+  line says which geometry we got, '0x00 0x04 0x02 0x13' is the 1.44MB
+  drive, '0x00 0x02 0x02 0x10' the 1.2MB one.
+  A machine which defaults to 1.44MB can still end up with the 1.2MB
+  geometry, the CMOS is saved per machine in 'nvr/<machine>.nvr' in the
+  86Box machine directory and written back when 86Box exits, so a stale
+  drive A from an earlier run survives. Delete that file, then the BIOS
+  loads its defaults again (and asks for F1 once), or set drive A in
+  the BIOS SETUP. Do not patch the nvr by hand, the drive type is the
+  high nibble of byte 0x10 and the checksum is the sum of 0x10..0x2d
+  big endian in 0x2e/0x2f, but repairing only those makes the BIOS skip
+  loading its defaults, and the rest of the stored CMOS is then garbage
+  and it does not boot from A at all. Tried that.
 - 'print_error' wants the error code in ax, but '.print_error' in
   'read_one_sector_from_disk' calls it without setting ax, so we print
   whatever was left in the register, a real disk error shows up as

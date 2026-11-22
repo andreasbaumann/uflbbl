@@ -322,7 +322,7 @@ read_next_sector:
 
 ; print (C/H/S) info where we are currently reading and in which state
 ; and how many data sectors are left in the current tar entry
-	jmp .no_verbose
+;	jmp .no_verbose
 
 ; states
 	mov al, 0x0d
