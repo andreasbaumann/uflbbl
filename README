@@ -56,6 +56,9 @@ requirements
 
 nasm
 
+gcc for 'lstar', for 'tests/run_boot_test.sh' additionally qemu, socat,
+cpio and a linker for i386 binaries
+
 how to build a set of bootable floppies
 ---------------------------------------
 
@@ -92,6 +95,27 @@ tests/run_qemu.sh
 
 when asked to change the floppy change to the Qemu console and 
 type 'change floppy0 floppy01' (same for all other floppies).
+
+For an unattended test there is 'tests/run_boot_test.sh', it wants the
+kernel to boot as argument, there is none in this repository:
+
+tests/run_boot_test.sh ../i486tcc-linux/bzImage
+
+It assembles the boot loader, builds a floppy set with a ramdisk holding
+a single static init (see 'tests/sinit.asm', it matches the 'rdinit' in
+'KERNEL_CMD_LINE'), boots it in Qemu without a display and changes the
+floppies over the Qemu monitor, so nobody has to sit in front of it. The
+init prints a marker on the serial console, the script waits for it and
+exits 0 when the kernel came up, 1 otherwise. On failure it prints the
+screen of the boot loader and keeps the floppy images for inspection.
+
+Set 'PAD_KB' to blow up the ramdisk and spread the set over more than
+one floppy, this is what exercises the floppy change code:
+
+PAD_KB=800 tests/run_boot_test.sh ../i486tcc-linux/bzImage
+
+'CPU', 'MEM' and 'MACHINE' override the Qemu machine, by default it is
+an ISA PC with a 486 and 24MB of memory.
 
 floppy format
 -------------
