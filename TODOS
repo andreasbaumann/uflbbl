@@ -1,4 +1,3 @@
-- have an early console also for serial (uart8250 in assembly, yuck)
 - the kernel parameters are in boot.asm hard-coded, cannot be passed
   from outside
 - test more A20 switching stuff on real hardware

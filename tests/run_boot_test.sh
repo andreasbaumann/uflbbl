@@ -36,6 +36,7 @@ TESTS_DIR=`cd "${TESTS_DIR}" && pwd`
 BASE=`dirname "${TESTS_DIR}"`
 
 KERNEL=
+SERIAL_LOG=
 HEADLESS=yes
 KEEP_VIDEO=no
 TEXT_VIDEO=no
@@ -70,6 +71,10 @@ wait_for_key() {
 }
 
 cleanup() {
+	if [ -n "${SERIAL_LOG}" ] && [ -f "${SERIAL}" ] ; then
+		cp "${SERIAL}" "${SERIAL_LOG}" \
+			&& echo "serial log saved to ${SERIAL_LOG}"
+	fi
 	if [ -n "${QEMU_PID}" ] ; then
 		kill "${QEMU_PID}" 2>/dev/null
 		wait "${QEMU_PID}" 2>/dev/null
@@ -87,6 +92,7 @@ done
 while [ $# -gt 0 ] ; do
 	case "$1" in
 		--not-headless) HEADLESS=no ;;
+		--serial-log) shift ; SERIAL_LOG=$1 ;;
 		--keep-video-mode) KEEP_VIDEO=yes ;;
 		-*) die "unknown option '$1'" ;;
 		*) KERNEL=$1 ;;
@@ -99,7 +105,8 @@ if [ "${HEADLESS}" = no ] && [ "${KEEP_VIDEO}" = no ] ; then
 fi
 
 if [ -z "${KERNEL}" ] ; then
-	echo "usage: $0 [--not-headless] [--keep-video-mode] <bzImage>" >&2
+	echo "usage: $0 [--not-headless] [--keep-video-mode]" >&2
+	echo "       [--serial-log <file>] <bzImage>" >&2
 	echo "       the kernel to boot has to be supplied, for instance the" >&2
 	echo "       'bzImage' of a i486tcc-linux build" >&2
 	exit 1

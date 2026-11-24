@@ -44,6 +44,7 @@ TESTS_DIR=`cd "${TESTS_DIR}" && pwd`
 BASE=`dirname "${TESTS_DIR}"`
 
 KERNEL=
+SERIAL_LOG=
 HEADLESS=yes
 KEEP_VIDEO=no
 TEXT_VIDEO=no
@@ -81,6 +82,10 @@ wait_for_key() {
 }
 
 cleanup() {
+	if [ -n "${SERIAL_LOG}" ] && [ -f "${CONSOLE}" ] ; then
+		cp "${CONSOLE}" "${SERIAL_LOG}" \
+			&& echo "kernel console log saved to ${SERIAL_LOG}"
+	fi
 	[ -n "${CAT_PID}" ] && kill "${CAT_PID}" 2>/dev/null
 	[ -n "${BOX_PID}" ] && kill -9 "${BOX_PID}" 2>/dev/null
 	[ -n "${XVFB_PID}" ] && kill -9 "${XVFB_PID}" 2>/dev/null
@@ -91,12 +96,13 @@ cleanup() {
 	fi
 }
 
-for tool in nasm ld 86Box cpio tar xdotool magick ; do
+for tool in nasm ld 86Box cpio tar xdotool magick stdbuf ; do
 	command -v "${tool}" >/dev/null 2>&1 || die "'${tool}' not found"
 done
 while [ $# -gt 0 ] ; do
 	case "$1" in
 		--not-headless) HEADLESS=no ;;
+		--serial-log) shift ; SERIAL_LOG=$1 ;;
 		--keep-video-mode) KEEP_VIDEO=yes ;;
 		-*) die "unknown option '$1'" ;;
 		*) KERNEL=$1 ;;
@@ -109,7 +115,8 @@ if [ "${HEADLESS}" = no ] && [ "${KEEP_VIDEO}" = no ] ; then
 fi
 
 if [ -z "${KERNEL}" ] ; then
-	echo "usage: $0 [--not-headless] [--keep-video-mode] <bzImage>" >&2
+	echo "usage: $0 [--not-headless] [--keep-video-mode]" >&2
+	echo "       [--serial-log <file>] <bzImage>" >&2
 	echo "       the kernel to boot has to be supplied, for instance the" >&2
 	echo "       'bzImage' of a i486tcc-linux build" >&2
 	exit 1
@@ -219,7 +226,7 @@ sleep 8
 ls /dev/pts > "${WORK}/pts_after"
 PTS=`comm -13 "${WORK}/pts_before" "${WORK}/pts_after" | head -n 1`
 if [ -n "${PTS}" ] ; then
-	cat "/dev/pts/${PTS}" > "${CONSOLE}" 2>/dev/null &
+	stdbuf -o0 cat "/dev/pts/${PTS}" > "${CONSOLE}" 2>/dev/null &
 	CAT_PID=$!
 	echo "  kernel console on /dev/pts/${PTS}"
 else

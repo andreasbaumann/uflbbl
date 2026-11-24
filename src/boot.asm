@@ -27,6 +27,10 @@ stage1:
 ; blocks from the boot medium
 	mov [BOOT_DRIVE], dl
 
+; bring up the serial console before anything is printed, so the greeting
+; and any error of stage 1 go out there too
+	call serial_init
+
 ; print greeting message
 	mov si, MESSAGE_GREETING
 	call print_string
@@ -95,10 +99,65 @@ print_string:
 	ret
 
 ; IN al: character to print
-; MOD ah
+;
+; The one place which puts a character anywhere, every 'print_string',
+; 'print_hex' and 'print_error' path ends up here. It only hands the
+; character to each console in turn, whether a console takes it is decided
+; in the console itself, so switching one off later (from a boot parameter
+; one day) means clearing its flag and nothing else.
 print_char:
+	call console_putchar
+	call serial_putchar
+	ret
+
+; IN al: character to put on the screen, BIOS teletype output
+console_putchar:
+	cmp byte [cs:CONSOLE_ENABLED], 0
+	je .disabled
+	push ax
 	mov ah, 0x0e
 	int 0x10
+	pop ax
+.disabled:
+	ret
+
+; set up COM1 for the serial console, 0xe3 is 9600 baud, 8 bits, no parity
+; and one stop bit, which is what 'KERNEL_CMD_LINE' hands to the kernel, so
+; the loader and the kernel end up in the same terminal
+serial_init:
+	push ax
+	push dx
+	mov ah, 0x00
+	mov al, 0xe3
+	xor dx, dx			; COM1
+	int 0x14
+	pop dx
+	pop ax
+	ret
+
+; IN al: character to send to the serial console
+;
+; The BIOS waits for DSR and CTS and reports a timeout in bit 7 of ah. On a
+; machine with nothing attached to COM1 that would cost us the BIOS timeout
+; for every single character, so the first timeout switches the serial
+; console off for good and we carry on printing to the screen only. This is
+; also our port detection, a machine without a serial port fails the same
+; way on the first character.
+serial_putchar:
+	cmp byte [cs:SERIAL_ENABLED], 0
+	je .disabled
+	push ax
+	push dx
+	mov ah, 0x01
+	xor dx, dx			; COM1
+	int 0x14
+	test ah, 0x80			; timeout or error?
+	jz .sent
+	mov byte [cs:SERIAL_ENABLED], 0
+.sent:
+	pop dx
+	pop ax
+.disabled:
 	ret
 
 ; IN ah: hex value to print	
@@ -192,6 +251,17 @@ NL:
 
 BOOT_DRIVE:
 	db 0
+
+; which console takes the characters of 'print_char'. The flags are read
+; through cs and not through ds, 'print_char' is called with ds pointing at
+; the kernel while the version string is printed, and at 0xffff inside the
+; A20 wrap check.
+CONSOLE_ENABLED:
+	db 1
+
+; cleared when the BIOS reports a timeout on COM1, see 'serial_putchar'
+SERIAL_ENABLED:
+	db 1
 
 ; pad rest of sector with zeroes so we get 512 bytes in the end
 	times 510-($-$$) db 0
@@ -322,7 +392,7 @@ read_next_sector:
 
 ; print (C/H/S) info where we are currently reading and in which state
 ; and how many data sectors are left in the current tar entry
-;	jmp .no_verbose
+	jmp .no_verbose
 
 ; states
 	mov al, 0x0d
@@ -887,11 +957,63 @@ reboot:
 	jmp $
 
 ; wait for key to be pressed
+; wait until somebody answers, on the keyboard or on the serial console,
+; whichever comes first
+;
+; The counterpart of 'print_char', the same two consoles asked in turn, so
+; the prompts can be answered from the other end of a null modem cable on a
+; machine which has no keyboard in front of it. The character itself is
+; thrown away, the callers only want to know that somebody is there.
 wait_for_keypress:
 	push ax
-	xor ax, ax
-	int 0x16
+.poll:
+	call console_getchar
+	jc .answered
+	call serial_getchar
+	jnc .poll
+.answered:
 	pop ax
+	ret
+
+; take a keystroke from the keyboard if one is waiting
+; OUT CF=1 and the character in al, CF=0 when there was nothing
+console_getchar:
+	cmp byte [cs:CONSOLE_ENABLED], 0
+	je .nothing
+	mov ah, 0x01			; is a keystroke waiting?
+	int 0x16
+	jz .nothing
+	xor ax, ax			; yes, take it out of the buffer
+	int 0x16
+	stc
+	ret
+.nothing:
+	clc
+	ret
+
+; take a character from the serial console if one is waiting
+; OUT CF=1 and the character in al, CF=0 when there was nothing
+serial_getchar:
+	cmp byte [cs:SERIAL_ENABLED], 0
+	je .nothing
+	push dx
+	mov ah, 0x03			; line status in ah, modem status in al
+	xor dx, dx			; COM1
+	int 0x14
+	test ah, 0x01			; data ready?
+	jz .nothing_pop
+	mov ah, 0x02			; yes, read it, this does not block now
+	xor dx, dx
+	int 0x14
+	test ah, 0x80			; timeout or error after all?
+	jnz .nothing_pop
+	pop dx
+	stc
+	ret
+.nothing_pop:
+	pop dx
+.nothing:
+	clc
 	ret
 
 ; GDT global descriptor table

@@ -1,0 +1,189 @@
+uflbbl history - where the USTAR boot idea comes from
+-----------------------------------------------------
+
+The format we use, a boot area at the front of the medium followed by
+plain ustar data, is not new. It was in NetBSD first, as far as anything
+can be traced, and the Linux side arrived at the same design decision
+and picked the other archive format. What follows is what was found,
+with the sources at the end.
+
+NetBSD, ustarfs, 1997
+---------------------
+
+'sys/lib/libsa/ustarfs.c', Ross Harvey, Avalon Computer Systems, 1997
+and 1998. Its header comment is close to our README:
+
+	Implement an ROFS with an 8K boot area followed by
+	ustar-format data. The point: minimal FS overhead, and
+	it's easy (well, `possible') to split files over multiple
+	volumes.
+
+Two details of it are on our TODOS:
+
+- it carries a zero length metafile named 'USTAR.volsize.' in the
+  archive so the loader learns the volume size instead of hardwiring
+  floppy geometry, which is what our proposed 'PARAMS' entry does, one
+  block, patchable without rewriting the floppy
+- its own TODO list wants volumes tagged with a number so the loader can
+  check that the right floppy was inserted after a swap, which is our
+  'FLOPPY<n>' item, and it is still unimplemented there
+
+Harvey maintained NetBSD/alpha, Avalon built Alpha machines, and this
+was written for the alpha installation floppies, a GENERIC kernel which
+no longer fit on one floppy in 1998. The i386 floppies used it later.
+The same pressure, the same answer.
+
+older than that
+---------------
+
+The layout is much older than the code, the parsing is not. A classic
+Unix distribution tape has the bootstrap as tape file 0 and tar, or
+compressed tar, in the files behind it, SunOS 4 for instance, and System
+V install tapes did it with cpio. But there the bootstrap never looked
+at a tar header: the tape file marks were the index, the tape driver
+positioned the medium and userland 'tar' unpacked afterwards. No boot
+loader which parses tar itself was found before 1997.
+
+shoelace, what came before lilo
+-------------------------------
+
+The predecessor people mean when they say there was something before
+Lilo is 'shoelace', and it is not Werner Almesberger's. Shoelace came
+out of the Minix world, where it was the way to boot Minix off a hard
+disk without a floppy, it understood the minix file system and nothing
+else, and it could only be recompiled under Minix. Peter MacDonald
+patched it to load a Linux image instead, and for a while that was the
+only way to boot Linux from the disk, everyone else booted a kernel
+floppy. The old sunsite archive still carries it, and its one line
+description is the whole story:
+
+	shoelace.tar.Z	Old style lilo - Only support minix f/s,
+			obselete
+
+Almesberger's part is Lilo itself, announced as an alpha on 28 June
+1992 as a generic, file system independent boot loader, 'lilo.0.tar.Z',
+and at 0.7 by December 1992. The reason for it is in its README:
+
+	LILO does not know how to read a file system. Instead, the
+	map installer asks the kernel for the physical location of
+	files (e.g. the kernel image(s)) and records that
+	information.
+
+That is our reason for reading a tar, at a time when minix, extfs and
+ext2 were all in play at once. So if the simplified loader you remember
+is Werner's, it is most likely that first 'lilo.0' and not a separate
+program. The deliberately simple loaders he did write came long after
+Lilo: 'bootimg' in 2000, a prototype which lets a running Linux act as
+the boot loader, and 'kboot', 2005 to 2007, the same idea on kexec.
+
+Where that leaves us: shoelace needed a file system driver, Lilo needs
+an installer which walks the file system from outside and writes a
+sector map into the boot image, and both have to be told where the
+kernel is. A tar needs neither, the names and the sizes travel in the
+stream, and the loader finds them by reading forward.
+
+the Linux side
+--------------
+
+Linux went the other way deliberately. 'bootsect.S' and 'setup.S' read
+raw sectors with no format at all, which is why 'cat bzImage >/dev/fd0'
+ever worked, and the map file above is the same thing precomputed from
+outside. That is file system free, but index free too, and the index is
+the part we replaced with ustar.
+
+The archive as boot payload did land in Linux, as cpio, not tar. That is
+initramfs, 2002, and the documented reasoning is the closest thing to a
+rejection of our format: Rob Landley's
+'Documentation/filesystems/ramfs-rootfs-initramfs.rst' cites the
+literally dozens of various tar archive formats, the tiny cpio parser
+which is '__init' text and can be discarded after boot, and device nodes
+which tar did not carry at the time. Al Viro's verdict was that tar is
+ugly as hell and not going to be supported on the kernel side.
+Concatenated cpio archives are parsed in sequence, which is structurally
+our tar stream continuing over a floppy boundary.
+
+The closest analogue inside Linux itself is 'lib/earlycpio.c' and its
+'find_cpio_data()', an uncompressed archive at the head of the initrd
+walked by minimal early boot code to find microcode blobs and ACPI table
+overrides before any file system exists. Same job as our header scan.
+
+A mainstream Linux loader does read ustar today. GRUB 2 has
+'grub-core/fs/tar.c' and 'memdisk', and 'grub-mkstandalone' embeds all
+of '/boot/grub' as a tar archive inside the EFI binary, visible as
+'(memdisk)', chosen for our reason, no file system driver needed. It
+also got a fix in the February 2025 GRUB security batch, 'fs/tar:
+Integer overflow leads to heap OOB write', worth a look because we parse
+octal fields out of media too.
+
+Tar as a file system came up on lkml in September 1998, Simon Kirby's
+'Suggestion for new filesystem : tar files ?', answered by Pavel Machek,
+and resurfaced properly only in October 2023 with Wedson Almeida Filho's
+Rust 'tarfs', a read only tar plus index, part of the Rust VFS RFC.
+
+relatives in other loaders
+--------------------------
+
+- Haiku is the closest living relative, its boot loader has a real
+  'tarfs' and boots 'haiku-floppyboot.tgz', a gzipped tar as the boot
+  volume, floppy heritage included
+- coreboot's CBFS, and its predecessor LAR, the LinuxBIOS ARchiver, is
+  the firmware level cousin, a flat append oriented archive found by
+  scanning for the 'LARCHIVE' magic at 64 byte alignment, which is our
+  scan for 'ustar' in a sector
+- 'reneeverly/bootloader-tar-filesystem', 16 bit NASM, prepended to an
+  uncompressed ustar image, the same shape as 'cat boot.img data.tar'
+- BOOTBOOT uses ustar as its initrd format
+
+what is left for us
+-------------------
+
+The idea is Harvey's. What none of the above does is boot Linux from a
+multi floppy ustar set on a BIOS machine: ustarfs loads a NetBSD kernel,
+Haiku's tarfs a Haiku one, GRUB reads tar for its own modules and not
+for the kernel, and the minimal Linux loaders we looked at (mlb,
+tiny-linux-bootloader) take the kernel from fixed sector offsets and
+have no notion of files or volumes.
+
+references
+----------
+
+- NetBSD ustarfs
+  - http://bxr.su/NetBSD/sys/lib/libsa/ustarfs.c
+  - https://nxr.netbsd.org/xref/src/sys/lib/libsa/ustarfs.c
+  - https://mail-index.netbsd.org/current-users/2001/04/10/0029.html: what happens when the floppy's too big
+  - http://www.jp.netbsd.org/ports/alpha/news.html: the 1998 alpha floppies
+- shoelace and lilo
+  - https://www.ibiblio.org/pub/historic-linux/ftp-archives/sunsite.unc.edu/Nov-06-1994/system/Linux-boot/INDEX.html: the 1994 boot loaders, shoelace already obsolete
+  - https://www.ibiblio.org/pub/historic-linux/ftp-archives/sunsite.unc.edu/Nov-06-1994/system/Linux-boot/boot142.note: boot.sys plus bootlin as a shoelace replacement, without munging the boot sector
+  - https://www.ibiblio.org/pub/historic-linux/ftp-archives/sunsite.unc.edu/Sep-29-1996/system/Linux-boot/INDEX.html: 'old style lilo'
+  - https://www.linuxjournal.com/article/2799: Cooking with Linux, shoelace as the predecessor to Lilo
+  - https://en.wikipedia.org/wiki/LILO_(bootloader)
+  - https://portal.cs.umbc.edu/help/nasm/boot/lilo-21.4.4/README: the map installer, in Lilo's own words
+  - https://www.ibiblio.org/pub/Linux/docs/ldpResearch/ldp-historic/LinuxNews.08A: lilo 0.7, December 1992
+  - https://www.almesberger.net/cv/projects.html: Almesberger's own list, lilo, initrd, bootimg, kboot
+  - http://ftp.debian.org/debian/tools/loadlin.txt: Loadlin, and the credit to F. Coutant's BOOTLIN
+- initramfs, why cpio and not tar
+  - https://github.com/torvalds/linux/blob/master/Documentation/filesystems/ramfs-rootfs-initramfs.rst
+  - https://docs.kernel.org/filesystems/ramfs-rootfs-initramfs.html
+- archive walking in early Linux boot
+  - https://github.com/torvalds/linux/blob/master/lib/earlycpio.c
+  - https://docs.kernel.org/arch/x86/microcode.html
+- tar in GRUB 2
+  - https://wiki.archlinux.org/title/GRUB/Tips_and_tricks: memdisk and grub-mkstandalone
+  - https://lists.gnu.org/archive/html/grub-devel/2025-02/msg00029.html: fs/tar integer overflow
+- tar as a file system in Linux
+  - https://lkml.iu.edu/hypermail/linux/kernel/9809.1/0596.html
+  - https://www.spinics.net/lists/kernel/msg5216152.html: Rust tarfs
+  - https://lwn.net/Articles/948113/
+- Haiku
+  - https://www.haiku-os.org/docs/develop/kernel/boot/boot_process_specs.html
+  - https://deepwiki.com/haiku/haiku/6.1-bootloader-architecture
+- coreboot CBFS and LAR
+  - https://doc.coreboot.org/lib/cbfs.html
+  - https://github.com/coreboot/coreboot/blob/master/Documentation/cbfs.txt
+- Unix install tapes, bootstrap first, tar behind it
+  - https://www.sun3arc.org/install/install.phtml
+  - http://www.sunmanagers.org/1992/0780.html
+- other loaders which read a tar
+  - https://github.com/reneeverly/bootloader-tar-filesystem
+  - https://github.com/raccog/toy-bootboot

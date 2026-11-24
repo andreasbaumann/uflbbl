@@ -1,0 +1,354 @@
+uflbbl design notes - proposals and estimates for the TODOS
+-----------------------------------------------------------
+
+Every size number below is measured against the current 'src/boot.asm'
+(1408 lines, assembling it gives a 3584 byte 'boot.img'), every cost is
+an estimate. Line numbers refer to 'src/boot.asm'.
+
+size budget
+-----------
+
+512 bytes	stage 1, fixed, it is the MBR
+362 bytes	stage 1, what is used of it (148 left)
+2636 bytes	stage 2, what is used today
+436 bytes	free in the current 6 sector reservation
+8704 bytes	ceiling before 'stage 2 fits on one track' breaks, 17 sectors
+6068 bytes	headroom from what is used today
+
+Stage 1 loads NOF_SECTORS_STAGE2 (6) sectors starting at sector 2, so
+stage 2 may grow to 17 sectors before it no longer fits on the first
+track of a 1.44MB floppy.
+
+Growing out of the reservation is safe, it fails at assembly time on the
+padding directive in the last line:
+
+	error: TIMES value -77 is negative
+
+The fix is to bump NOF_SECTORS_STAGE2, which is a hand maintained
+constant in stage 1. Nothing is silently truncated.
+
+Size is not the binding constraint for anything in the TODOS. Everything
+on this list together is around 500-700 bytes, one sector more.
+
+serial early console (done)
+---------------------------
+
+Done, 'serial_init' and 'serial_putchar' in stage 1, called from
+'print_char', so every 'print_string' and 'print_hex' path mirrors to
+COM1 without touching a single call site.
+
+It went through the BIOS, int 0x14, not through the UART registers,
+which fits the rest of the loader (int 0x10, int 0x13, int 0x16) and is
+the smaller code. 0xe3 is 9600 8N1, the rate 'KERNEL_CMD_LINE' hands to
+the kernel, so the loader and the kernel land in the same terminal.
+
+The BIOS waits for DSR and CTS and reports a timeout in bit 7 of ah. On
+a machine with nothing on COM1 that would cost the BIOS timeout for
+every character, so the first timeout clears SERIAL_ENABLED and we go on
+printing to the screen only. That doubles as the port detection, a
+machine without a serial port fails the same way on the first character.
+
+- estimated ~60-80 bytes, actually 48, stage 1 now ends at 0x16a and has
+  148 bytes left
+- estimated 1-2 hours, which was about right
+- one trap: 'print_char' is called with ds pointing at the kernel while
+  the version string is printed, and at 0xffff inside the A20 wrap
+  check, so the flag has to be addressed through cs. Addressed through
+  ds it silently drops exactly those two messages from the serial log
+- measured: no cost in Qemu, and 86Box boots in the same 120 seconds as
+  before. With the per sector tracing in 'read_next_sector' enabled it
+  is a different story, that is tens of thousands of characters, and
+  86Box times the 9600 baud line properly, so it takes minutes
+
+'print_char' hands the character to 'console_putchar' and to
+'serial_putchar', each of which decides for itself whether it takes it,
+so switching one off later, from a boot parameter for instance, is a
+flag and nothing else.
+
+The input side is the same shape now, 65 bytes in stage 2.
+'wait_for_keypress' asks 'console_getchar' (int 0x16) and
+'serial_getchar' (int 0x14) in turn until one of them has something, so
+the three prompts we have, the floppy change, the error and the one
+before rebooting, can be answered over the serial line. Without that the
+loader talked to a remote operator but only listened to a keyboard,
+which is no good on the machine the serial console exists for. Verified
+by booting a two floppy set in Qemu and answering the floppy change
+prompt with a single byte written to the serial line, no keyboard
+involved.
+
+It looked unpleasant, it was not. It is also the item which makes every
+other one easier to debug, until now the loader printed to the screen
+and nowhere else.
+
+It is the real fix for not being able to see what the loader did, see
+'watching the boot loader output' below. What we print is in a log now
+instead of on a screen which the kernel overwrites a moment later, and
+the tests could check what the loader printed instead of poking the VGA
+text buffer of the emulator from outside, which is what they still do.
+
+switching the consoles on and off
+---------------------------------
+
+'CONSOLE_ENABLED' and 'SERIAL_ENABLED' decide in 'console_putchar' and
+'serial_putchar' whether a console takes the character, and the same two
+flags gate 'console_getchar' and 'serial_getchar'. Nothing sets them at
+the moment, they start at 1 and only a BIOS timeout on COM1 ever clears
+the serial one. Four ways to set them, they are not alternatives, the
+first two complement each other:
+
+build time, a define (~0 bytes)
+
+	%ifndef SERIAL_CONSOLE
+	%define SERIAL_CONSOLE 1
+	%endif
+	...
+	SERIAL_ENABLED:
+		db SERIAL_CONSOLE
+
+	nasm -DSERIAL_CONSOLE=0 -o boot.img boot.asm
+
+Tried it, it works and costs nothing, the image stays 3584 bytes and the
+flag byte comes out 0. The code stays in, so the flags can still be
+changed later at runtime. Wrapping the routines in '%if' instead takes
+them out completely, which saves roughly 48 bytes in stage 1 and 35 in
+stage 2, but then there is no runtime switch left at all. With 131 bytes
+free in stage 1 and 371 in stage 2 that is not worth it yet.
+
+a PARAMS entry (see the entry below)
+
+The real answer for not having to rebuild, and it would carry the kernel
+command line too. One thing to know before designing it: we print the
+greeting, the A20 result, the unreal mode line, the drive geometry and
+the first tar entries before a PARAMS block could possibly have been
+read, so PARAMS can only switch a console from the middle of the output
+onwards. What the first characters do can only be decided at build time.
+That is why the define and PARAMS belong together.
+
+asking the BIOS whether there is a port at all (~12-15 bytes)
+
+The BIOS data area at 0040:0000 holds the base address of COM1, zero
+when the BIOS found no serial port. Clearing 'SERIAL_ENABLED' in
+'serial_init' in that case saves trying at all. The timeout in
+'serial_putchar' already covers the other case, a port which is there
+with nothing attached to it.
+
+patching the built image (0 bytes)
+
+'boot.map', which nasm writes anyway, has the addresses, at the moment
+the flags are bytes 377 and 378 of 'boot.img' and of the floppy:
+
+	printf '\000' | dd of=floppy.img bs=1 seek=377 conv=notrunc
+
+Verified, booting a floppy patched that way prints nothing on the screen
+and everything on the serial line. Good enough for a test run without
+rebuilding, but a poor interface, the offsets move whenever stage 1
+changes.
+
+other floppy sizes (cheap)
+--------------------------
+
+'detect_disk_geometry' at line 271 already takes the number of heads and
+the sectors per track from int 0x13, AH=0x08. Only the cylinder count is
+hard-coded, 'cmp [CURRENT_CYLINDER], byte 80' at line 799. The same BIOS
+call already returns the maximum cylinder in CH plus bits 6-7 of CL,
+store that in a NOF_CYLINDERS and compare against it.
+
+- size: ~20 bytes
+- complexity: trivial, it is a value we already have in a register
+- cost: 1-2 hours plus a test matrix in Qemu (720K, 1.2MB, 2.88MB)
+- 720K has 9 sectors per track and stage 2 occupies sectors 2-7 today,
+  so it fits. If stage 2 grows past 8 sectors, 720K breaks before
+  1.44MB does, worth keeping in mind when adding the rest of this list
+
+memory detection (cheap)
+------------------------
+
+Int 0x15, AX=0xE801 with AH=0x88 as a fallback into a MEMORY_TOP, then
+check the end of the protected mode kernel image and the end of the
+ramdisk against it and refuse to boot with a readable message instead of
+jumping into memory which is not there.
+
+- size: ~120-140 bytes
+- complexity: low, self contained, does not touch the read state machine
+- cost: 2-3 hours, low risk
+
+The best value per byte on the list. Today the loader writes the kernel
+to 0x100000 on a 1MB machine, prints 'Booting kernel..' and jumps into
+nothing, which looks exactly like a broken floppy.
+
+ramdisk address (cheap)
+-----------------------
+
+Read 'init_size' from the kernel header at 0x10000+0x260, the real mode
+header is parsed in 'handle_data_kernel_sector_1' anyway. Set the
+ramdisk address to 0x100000 + init_size rounded up, capped by
+'initrd_addr_max' at 0x10000+0x22c, instead of the hard-coded 0x800000
+at lines 473 and 474.
+
+- size: ~60-90 bytes
+- complexity: low
+- cost: 2-4 hours
+- this needs 'bzImage' to come before 'ramdisk.img' in the tar, which is
+  the case today, either document it or defer the decision until the
+  first ramdisk data sector arrives
+
+Measured in Qemu with the i486tcc kernel, its init_size is 0x516000, so
+the computed address is 0x616000:
+
+ramdisk address		smallest machine which still boots
+0x800000 (today)	9MB
+0x616000 (computed)	6.6MB
+
+Below 6.6MB the kernel runs out of memory on its own, at that point the
+loader is no longer the limit.
+
+PARAMS entry (medium)
+---------------------
+
+This covers two entries in the TODOS, the hard-coded kernel parameters
+and the PARAMS ustar entry, it is the same work. Add a '.search_params'
+to the strcmp chain at line 441 ('.search_kernel'), mirroring
+'.search_initrd', with a new read state which copies the single data
+block.
+
+The actual work is not the entry. The command line is installed at line
+680, in '.set_boot_data' at line 667, while reading 'bzImage', so a
+PARAMS entry would have to come before the kernel in the tar. Move the
+copy and the cmd_line_ptr write into 'start_kernel' at line 823, then
+PARAMS may appear anywhere in the tar and KERNEL_CMD_LINE becomes the
+fallback when there is none.
+
+- size: ~90-120 bytes
+- complexity: moderate, it moves the zero page setup around
+- cost: 3-4 hours, medium to low risk
+- patching the block in place on an already written floppy works as
+  hoped, the ustar checksum covers the header only and the loader does
+  not verify the data. Confirmed by patching 'vid_mode' inside a built
+  floppy image, it boots.
+
+GOTO<n> (medium)
+----------------
+
+Matched in the metadata state, it reuses the existing '.next_floppy'
+path to prompt and to reset the C/H/S position.
+
+- size: ~60-80 bytes
+- complexity: moderate, it ends the assumption that the tar stream is
+  strictly sequential over the floppies
+- cost: 2-3 hours
+- it needs no change on the build side, it is an ordinary tar entry at
+  no particular offset, which makes it the cheapest of the marker ideas
+
+A20 on real hardware (medium)
+-----------------------------
+
+This is bench time, not code. The four strategies and the wrap check are
+there already, and the fast port path at line 934 does in, or 2, out, so
+it keeps bit 0 instead of asserting the fast reset by accident, which is
+the usual bug. Nothing to fix.
+
+- size: 0 bytes, or ~30 for a 'continue with a warning' path instead of
+  the hard error we do today
+- cost: 30-60 minutes per machine
+
+a packer is needed first
+------------------------
+
+FLOPPY<n> markers and the end of floppy marker are both cheap in the
+loader, but both need the marker at a defined offset on the disk, the
+first sector of a floppy or wherever the data ends short. The tar, cat
+and split recipe in the README cannot place anything at a chosen offset.
+
+What is missing is a packer on the host side which lays the floppies out
+deliberately and pads them, ~150-250 lines of C or shell, 4-8 hours. It
+is shared by three entries in the TODOS, so it should be written once.
+It would also replace the manual padding of the last floppy and could
+emit the disk number for the markers.
+
+FLOPPY<n> markers
+
+- size: ~60-80 bytes in the loader
+- cost: 2-3 hours in the loader, plus the packer
+
+end of floppy marker, the partial fill
+
+Jumps into the same '.next_floppy' path which the end of the last
+cylinder uses already.
+
+- size: ~25-35 bytes in the loader
+- cost: 1-2 hours in the loader, plus the packer
+
+better detection of swapped disks
+
+The BIOS route is int 0x13, AH=0x16, the disk change line, polled after
+the prompt.
+
+- size: ~30-40 bytes
+- cost: 1-2 hours
+- it only proves that a floppy was swapped, not which one. FLOPPY<n>
+  answers the real question and makes this redundant, so it is only
+  worth doing if something is needed before the packer exists.
+
+watching the boot loader output
+-------------------------------
+
+Our output goes to the screen only, and by the time anybody looks at it
+it is gone. Two different reasons:
+
+- the kernels built here carry a graphics mode in 'vid_mode' in the
+  kernel header, set with 'rdev -v', and the kernel switches to it as
+  soon as it starts, which leaves a black screen
+- forcing plain text (0xffff, NORMAL_VGA) does not help either, our
+  'KERNEL_CMD_LINE' has a 'console=tty0' in it, so the kernel messages
+  scroll everything we printed off the top right away
+
+The trick is 0xfffd (ASK_VGA) in that same field, at offset 0x1fa of the
+kernel. The kernel then stops with
+
+	Press <ENTER> to see video modes available, <SPACE> to continue,
+	or wait 30 sec
+
+before it touches the screen at all, and the whole loader output is
+there to read, greeting, A20, the geometry, every tar entry, the ramdisk
+address. <SPACE> continues, waiting 30 seconds does too, so it does not
+block an unattended run. 'rdev -v bzImage 65533' sets it permanently,
+'tests/run_boot_test.sh --not-headless' patches it into the kernel copy
+on the test floppy only.
+
+All of this is a workaround. The real fix is the serial early console in
+the first entry above, which is implemented now. Everything we print
+lands in a log on the host, where it can be read after the fact, grepped
+and kept with the test, no matter what the kernel does to the screen
+afterwards and whether anybody was sitting in front of it. ASK_VGA only
+buys 30 seconds of looking.
+
+totals and order
+----------------
+
+Everything together is roughly 500-700 bytes, which takes stage 2 from
+2636 to about 3.3KB, one sector more (NOF_SECTORS_STAGE2 from 6 to 7),
+and still around 5.4KB below the one track ceiling. The loader side is
+roughly 20-30 hours, the packer is the single biggest item and unlocks
+three entries at once.
+
+A sensible order:
+
+1. memory detection and the ramdisk address, they belong together and
+   between them they remove the whole silent corruption class
+2. the floppy sizes, cheap (the serial console, which was here, is
+   done)
+3. PARAMS
+4. the packer, then FLOPPY<n>, GOTO<n> and the end of floppy marker
+
+unrelated bug found while estimating
+------------------------------------
+
+'read_one_sector_from_disk' at line 1080 resets CURRENT_RETRIES to 0 at
+line 1088, which is inside the function, and '.read_again' jumps back to
+the entry of the function. The counter is wiped on every retry and never
+reaches the limit, so '.print_error' is never reached and a permanently
+bad sector retries forever, with a drive reset each time. The dec at
+'.read_again' also counts away from the limit instead of towards it.
+
+This belongs to the shaky media entry in the TODOS, bad media hangs
+today instead of reporting an error. It is a two line fix.

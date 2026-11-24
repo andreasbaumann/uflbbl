@@ -117,6 +117,15 @@ PAD_KB=800 tests/run_boot_test.sh ../i486tcc-linux/bzImage
 'CPU', 'MEM' and 'MACHINE' override the Qemu machine, by default it is
 an ISA PC with a 486 and 24MB of memory.
 
+On success the scripts print a few lines of the kernel output and throw
+the rest away. To keep everything the loader and the kernel printed on
+the serial line, give a file to write it to:
+
+tests/run_boot_test.sh --serial-log /tmp/boot.log tests/bzImage
+
+On failure the log is kept anyway, together with the floppy images, in
+the work directory the script names when it gives up.
+
 Both test scripts run without a screen. Pass '--not-headless' to watch
 the boot in a window instead, the floppies are still changed for you:
 
@@ -167,6 +176,28 @@ wrong place and the loader prints garbage, a mangled kernel version
 string for example. The 'Boot parameters' line tells which it is,
 '0x00 0x04 0x02 0x13' is a 1.44MB drive, '0x00 0x02 0x02 0x10' is the
 1.2MB one.
+
+serial console
+--------------
+
+Everything the boot loader prints goes to COM1 as well, 9600 8N1, which
+is the rate 'KERNEL_CMD_LINE' hands to the kernel, so the loader and the
+kernel show up in the same terminal or the same log file. It goes out
+with int 0x14, and if the BIOS reports a timeout on the first character,
+which is what happens when there is no serial port or nothing attached
+to it, the serial output is switched off and we print to the screen
+only.
+
+	qemu-system-i386 ... -serial stdio
+
+It also listens. 'wait_for_keypress' asks the keyboard and the serial
+line in turn, so 'Insert next floppy and press any key' and the prompt
+after an error can be answered from the other end of a null modem cable
+on a machine which has no keyboard in front of it. Any character does.
+
+Mind that the per sector tracing in 'read_next_sector' (commented out by
+default) prints tens of thousands of characters. On an emulator which
+times the line properly, 86Box does, that takes minutes at 9600 baud.
 
 floppy format
 -------------
